@@ -2,20 +2,27 @@
 package dev.quicktransfer.app.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
-import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -98,8 +105,10 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
     }
     val colors = uiColors()
     val dismissOperation = LocalDismissOperationMessage.current
+    val processing = if (sending || record?.phase?.running == true) "正在处理验证结果" else null
+    val status = processing ?: if (loading) "正在加载网页" else null
     Scaffold(containerColor = colors.canvas, topBar = {
-        SmallTopAppBar(title = "运营商验证", navigationIcon = {
+        SmallTopAppBar(title = if (sheet != null && processing != null) processing else "运营商验证", navigationIcon = {
             IconAction(MiuixIcons.Back, "返回任务", back)
         })
     }) { padding ->
@@ -107,8 +116,7 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
             val request = sheet
             if (state.message.isNotBlank()) ActionMessage(state.message, dismissOperation,
                 Modifier.fillMaxWidth().padding(12.dp))
-            if (request != null) Text(currentHost.ifBlank { request.host }, fontSize = 14.sp, color = colors.secondary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            if (request != null) WebSheetHeader(currentHost.ifBlank { request.host }, status)
             if (!state.host.connected) {
                 Column(Modifier.padding(16.dp)) { EmptyState("服务已断开", "重新连接后继续原任务的网页验证。", "连接服务", connect) }
             } else if (error.isNotEmpty()) {
@@ -127,10 +135,7 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
             }
             if (feedback.isNotEmpty()) Text(feedback, color = colors.secondary, fontSize = 14.sp, lineHeight = 21.sp,
                 modifier = Modifier.padding(16.dp).statusLiveRegion())
-            if (loading || sending || record?.phase?.running == true) {
-                LoadingLine(if (sending || record?.phase?.running == true) "正在处理验证结果" else "正在加载网页",
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            }
+            if (request == null && status != null) LoadingLine(status, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             if (request != null) key(request.id, generation) {
                 CarrierWebView(request, Modifier.weight(1f).fillMaxWidth(),
                     onPermissionSettings = { permissionSettings = true },
@@ -151,6 +156,21 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
     }
 }
 
+@Composable
+internal fun WebSheetHeader(host: String, status: String?) {
+    // Redirects can change both the host and the loading state. Keep one row in either case.
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        key(host) {
+            Text(host, modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                fontSize = 14.sp, color = uiColors().secondary, maxLines = 1)
+        }
+        Box(Modifier.size(20.dp)) {
+            if (status != null) LoadingRing(20.dp, Modifier.statusLiveRegion().semantics { contentDescription = status })
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun CarrierWebView(sheet: WebSheetRequest, modifier: Modifier, onLoading: (Boolean) -> Unit,
@@ -164,10 +184,7 @@ private fun CarrierWebView(sheet: WebSheetRequest, modifier: Modifier, onLoading
         try { httpsOrigin(url) } catch (_: IllegalArgumentException) { null }
     } }, error = onError, settings = onPermissionSettings)
     AndroidView(modifier = modifier, factory = { context ->
-        WebView(context).apply {
-            // WebView treats WRAP_CONTENT as a zero-height CSS viewport for percentage-height pages.
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            history.view = this
+        history.createView(context) {
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true
             settings.allowFileAccess = false; settings.allowContentAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -229,13 +246,46 @@ private fun CarrierWebView(sheet: WebSheetRequest, modifier: Modifier, onLoading
                 }
             }
         }
-    }, onRelease = { view -> history.capture(); history.view = null; view.stopLoading(); view.destroy() })
+    }, onRelease = history::release)
 }
 
 /** Preserve WebView navigation across configuration changes; failed restoration never replays POST. */
-private class BrowserHistory(var saved: Bundle? = null) {
+internal class BrowserHistory(var saved: Bundle? = null) {
     var view: WebView? = null
+        private set
     var started = saved?.getBoolean("esim.started") == true
+    private var pendingLayout: View.OnLayoutChangeListener? = null
+
+    fun createView(context: Context, onReady: WebView.() -> Unit): WebView = WebView(context).also { browser ->
+        // WebView treats WRAP_CONTENT as a zero-height CSS viewport for percentage-height pages.
+        browser.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        val listener = object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
+                if (right <= left || bottom <= top) return
+                // A later IME or window resize must never repeat the initial navigation.
+                v.removeOnLayoutChangeListener(this)
+                pendingLayout = null
+                view = browser
+                browser.onReady()
+            }
+        }
+        pendingLayout = listener
+        browser.addOnLayoutChangeListener(listener)
+    }
+
+    fun release(browser: WebView) {
+        pendingLayout?.let { browser.removeOnLayoutChangeListener(it) }
+        pendingLayout = null
+        // An unlaid-out WebView must not overwrite the history waiting to be restored.
+        if (view === browser) {
+            capture()
+            view = null
+        }
+        browser.stopLoading()
+        browser.destroy()
+    }
+
     fun capture(): Bundle = (view?.let { browser -> Bundle().also { browser.saveState(it) } } ?: saved ?: Bundle()).also {
         it.putBoolean("esim.started", started); saved = it
     }
