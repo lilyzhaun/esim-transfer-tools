@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.quicktransfer.app.core.carrierListings
+import dev.quicktransfer.app.core.searchCarriers
 import top.yukonga.miuix.kmp.basic.*
 
 @Composable
@@ -24,7 +25,7 @@ internal fun CarriersPage(state: TransferUiState, back: () -> Unit, refresh: () 
     val locale = LocalConfiguration.current.locales[0]
     val focus = LocalFocusManager.current
     val listing = remember(catalog.entries, locale) { carrierListings(catalog.entries, locale) }
-    val entries = remember(listing, query, locale) { listing.filter { it.matches(query, locale) } }
+    val entries = remember(listing, query, locale) { listing.searchCarriers(query, locale) }
     PageFrame("支持的运营商", onBack = back, message = state.message,
         actions = { RefreshAction("刷新运营商列表", !busy, refresh, busy) }) {
         if (catalog.entries.isNotEmpty()) {

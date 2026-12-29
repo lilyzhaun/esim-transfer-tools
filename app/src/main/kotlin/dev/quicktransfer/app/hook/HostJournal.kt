@@ -21,6 +21,11 @@ internal class HostJournal(private val directory: File, private val logs: TaskLo
             File(context.cacheDir, Contract.hostDirectory("task-log-exports")).apply { mkdirs() })
     }
     private val details = DetailedTaskLogStore(File(directory, "details"))
+    fun logRevisions(records: List<TransferRecord>) = records.associate { it.id to details.revision(it.id) }
+    @Volatile var historyIncomplete = false
+        private set
+    fun snapshot(state: HostSnapshot) = state.copy(logRevisions = logRevisions(state.records),
+        historyIncomplete = historyIncomplete).json().toString()
     fun detail(id: String, kind: String, value: JSONObject) = details.append(id, kind, value)
     fun failure(id: String, error: Throwable) = detail(id, "exception", JSONObject()
         .put("type", error.javaClass.name).put("message", error.message).put("stackTrace", error.stackTraceToString()))
@@ -55,9 +60,26 @@ internal class HostJournal(private val directory: File, private val logs: TaskLo
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         } finally { file.delete() }
     }
-    fun records(): List<TransferRecord> = directory.listFiles().orEmpty().filter { it.extension == "json" }
-        .map { JSONObject(AtomicFile(it).readFully().decodeToString()) }.filter(JSONObject::isGmsRecord)
-        .map(TransferRecord::parse).sortedByDescending { it.createdAt }.take(50)
+    fun records(): List<TransferRecord> {
+        val files = directory.listFiles()
+        var incomplete = files == null && directory.exists()
+        val records = files.orEmpty().filter { it.extension == "json" }.mapNotNull { file ->
+            val row = try { JSONObject(AtomicFile(file).readFully().decodeToString()) }
+            catch (_: org.json.JSONException) { null }
+            catch (_: java.io.IOException) { null }
+            val record = row?.historyRecord()?.takeIf { it.id == file.nameWithoutExtension }
+            if (record == null && row?.mayHidePendingTask() != false) incomplete = true
+            record
+        }.recentHistory()
+        historyIncomplete = incomplete
+        return records
+    }
+
+    /** Only the owning host can mark a running task as interrupted; history readers use records(). */
+    fun recordsAfterRestart(): MutableMap<String, TransferRecord> = records().associateByTo(mutableMapOf(), TransferRecord::id) { record ->
+        if (record.phase.running) record.afterHostRestart().also(::save) else record
+    }
+
     @Synchronized fun save(record: TransferRecord) {
         val file = File(directory, "${record.id}.json")
         val previous = if (file.exists()) JSONObject(AtomicFile(file).readFully().decodeToString()) else null
@@ -89,6 +111,15 @@ internal class HostJournal(private val directory: File, private val logs: TaskLo
     }
     fun readWebSheet(id: String) = WebSheetRequest.parse(JSONObject(AtomicFile(File(directory, "$id.web")).readFully().decodeToString()))
     fun deleteWebSheet(id: String) { AtomicFile(File(directory, "$id.web")).delete() }
+
+    /** Save the original before parsing. Only the log copy carries the sheet identifier. */
+    fun recordWebCallback(id: String, sheetId: String, raw: String, handle: (WebSheetEvent) -> JSONObject): String {
+        detail(id, "web-callback", JSONObject().put("sheetId", sheetId).put("rawEvent", raw))
+        val response = handle(WebSheetEvent.parse(raw)).toString()
+        detail(id, "web-callback-result", JSONObject(response).put("sheetId", sheetId))
+        return response
+    }
+
     @Synchronized fun endLocalTask(record: TransferRecord): TransferRecord {
         val ended = record.endLocally()
         save(ended)

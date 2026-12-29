@@ -15,23 +15,29 @@ internal class WebSheetOutbox(context: Context) {
         fun json() = JSONObject().put("id", id).put("task", task).put("sheet", sheet).put("event", event)
     }
     fun pending(task: String): List<Entry> = read().filter { it.task == task }
-    @Synchronized fun add(task: String, sheet: String, event: String) {
+    fun add(task: String, sheet: String, event: String) = synchronized(prefs) {
         WebSheetEvent.parse(event)
         val entries = read()
         if (entries.any { it.task == task && it.sheet == sheet && it.event == event }) return
         check(entries.size < 32) { "待保存的验证结果过多，请先连接服务完成同步" }
         write(entries + Entry(UUID.randomUUID().toString(), task, sheet, event))
     }
-    @Synchronized fun remove(id: String) = write(read().filterNot { it.id == id })
-    @Synchronized fun acknowledge(id: String, reply: JSONObject) {
-        if (!reply.optBoolean("rejected")) { remove(id); return }
+    fun acknowledge(id: String, reply: JSONObject) = synchronized(prefs) {
         val entries = read()
-        val rejected = entries.singleOrNull { it.id == id } ?: return
-        val archive = JSONArray(prefs.getString("rejected", "[]")).objects().takeLast(31) +
-            rejected.json().put("reason", reply.optString("message"))
-        check(prefs.edit().putString("pending", JSONArray(entries.filterNot { it.id == id }.map(Entry::json)).toString())
-            .putString("rejected", JSONArray(archive).toString()).commit()) { "无法单独保存被拒绝的网页回调，请检查存储空间" }
+        val entry = entries.singleOrNull { it.id == id } ?: return@synchronized
+        val remaining = entries.filterNot { it.id == id }
+        val rejected = reply.optBoolean("rejected")
+        check(rejected || reply.opt("close") is Boolean) { "未收到有效的网页回执，请重试" }
+        val closed = !rejected && reply.optBoolean("close")
+        val (expired, pending) = remaining.partition { closed && it.task == entry.task && it.sheet == entry.sheet }
+        val retained = if (rejected) listOf(entry) else expired
+        if (retained.isEmpty()) return@synchronized write(pending)
+        val reason = if (rejected) reply.optString("message") else "原验证页面已结束"
+        val archive = JSONArray(prefs.getString("rejected", "[]")).objects() + retained.map { it.json().put("reason", reason) }
+        check(prefs.edit().putString("pending", JSONArray(pending.map(Entry::json)).toString())
+            .putString("rejected", JSONArray(archive.takeLast(32)).toString()).commit()) { "无法单独保存被拒绝的网页回调，请检查存储空间" }
     }
+    fun reject(id: String, reason: String) = acknowledge(id, JSONObject().put("rejected", true).put("message", reason))
     private fun read() = JSONArray(prefs.getString("pending", "[]")).objects().map {
         Entry(it.getString("id"), it.getString("task"), it.getString("sheet"), it.getString("event"))
     }

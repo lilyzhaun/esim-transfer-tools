@@ -27,11 +27,13 @@ import java.util.Locale
 
 @Composable
 internal fun TaskLogPage(record: TransferRecord?, state: TransferUiState, back: () -> Unit, connect: () -> Unit,
-    load: suspend (String, Boolean) -> TaskLog?, exportLog: suspend (String, android.net.Uri) -> Unit) {
+    load: suspend (String, Boolean) -> TaskLog?, exportLog: suspend (String, android.net.Uri, Boolean) -> Unit) {
     val connected = record != null && (record.executionMode in state.logModes ||
         state.host.connected && record.executionMode == state.host.executionMode)
-    val archived = record?.id in state.archivedTaskIds
-    val canExport = archived || connected && (record?.executionMode in state.logModes || state.host.supportsDetailedLogs)
+    val archive = state.archives[record?.id]
+    val archived = archive != null
+    val older = record != null && archive?.behind(record) == true
+    val canExport = archived || connected && record != null && state.supportsDetailedLog(record)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dismissOperation = LocalDismissOperationMessage.current
@@ -42,20 +44,22 @@ internal fun TaskLogPage(record: TransferRecord?, state: TransferUiState, back: 
     var readError by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf(false) }
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportOlder by rememberSaveable { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val id = exportId; exportId = null
+        val allowOlder = exportOlder
         if (uri != null && id != null) scope.launch {
             exporting = true
             try {
-                exportLog(id, uri)
-                feedback = "详细日志已导出"
+                exportLog(id, uri, allowOlder)
+                feedback = if (allowOlder) "已导出本机日志快照" else "详细日志已导出"
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 feedback = "导出未完成，请检查服务连接与保存位置后重试"
             } finally { exporting = false }
         }
     }
-    LaunchedEffect(record?.id, record?.updatedAt, connected, refresh, archived, state.dataRevision) {
+    LaunchedEffect(record?.id, record?.updatedAt, connected, refresh, archive?.bytes, older, state.dataRevision) {
         val id = record?.id ?: return@LaunchedEffect
         loading = true; readError = ""
         try {
@@ -72,15 +76,18 @@ internal fun TaskLogPage(record: TransferRecord?, state: TransferUiState, back: 
         actions = { RefreshAction("刷新任务日志", !loading && !state.busy, { refresh++ }, loading) }) {
         item { Text("这里显示和复制简略记录。导出文件包含完整身份、凭据及已采集的请求与响应。",
             color = uiColors().secondary, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(12.dp)) }
-        if (!connected) item {
-            Text(if (archived) "完整日志已保存在本应用中，可直接导出。" else if (log == null)
+        if (!connected || older) item {
+            Text(if (older) "有新日志尚未同步。连接原服务刷新，或先导出本机保存的旧快照。"
+                else if (archived) "已保存的日志可离线导出。" else if (log == null)
                 "尚未取得完整日志，请连接服务后重试。" else "可刷新日志查看最新进度。", color = uiColors().secondary)
+            if (archive != null) Text("本机保存时间：${dateText(archive.savedAt)}", color = uiColors().secondary, fontSize = 14.sp)
             InlineAction(if (state.busy) "正在刷新…" else "刷新日志", !loading && !state.busy, connect, Modifier.fillMaxWidth())
         }
         if (log != null || canExport) item { PrimaryAction(record != null && canExport && !exporting && exportId == null, {
             feedback = ""; dismissOperation()
-            exportId = record?.id; export.launch("eSIM-log-${record?.createdAt ?: System.currentTimeMillis()}.txt")
-        }, Modifier.fillMaxWidth()) { Text(if (exporting) "正在导出…" else "导出详细日志") } }
+            exportId = record?.id; exportOlder = older
+            export.launch("eSIM-log-${record?.createdAt ?: System.currentTimeMillis()}${if (older) "-snapshot" else ""}.txt")
+        }, Modifier.fillMaxWidth()) { Text(if (exporting) "正在导出…" else if (older) "导出本机快照" else "导出详细日志") } }
         val current = log
         if (current != null) {
             if (!current.complete) item { Text("这项旧任务仅保留部分记录，早期过程无法补回。", color = uiColors().secondary, fontSize = 14.sp) }

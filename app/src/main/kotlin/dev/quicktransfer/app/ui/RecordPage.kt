@@ -90,9 +90,9 @@ internal fun RecordPage(record: TransferRecord?, state: TransferUiState, back: (
             item { TaskOutcomeHeader(if (!state.host.connected && record.phase.running) record.copy(message = "服务暂时断开，重新连接后核对当前任务") else record) }
             if (record.phase != Phase.ISSUED) item { TaskRouteSummary(record) }
             if (record.phase == Phase.CONFIRM) item { InlineAction("取消源端验证", connected && !state.busy, { cancel(record.id) }, Modifier.fillMaxWidth()) }
-            if (record.canResume) item { PrimaryAction(connected && !state.busy, { resume(record.id) }, Modifier.fillMaxWidth()) { Text("继续查询原请求") } }
+            if (record.canResume) item { PrimaryAction(connected && state.host.supported && !state.busy, { resume(record.id) }, Modifier.fillMaxWidth()) { Text("继续查询原请求") } }
             if (record.phase != Phase.ISSUED && record.webSheetId.isNotEmpty()) item {
-                PrimaryAction(connected && !state.busy && !record.phase.running, openWebSheet, Modifier.fillMaxWidth()) { Text("打开运营商网页") }
+                PrimaryAction(connected && state.host.supported && !state.busy && !record.phase.running, openWebSheet, Modifier.fillMaxWidth()) { Text("打开运营商网页") }
                 Text(record.webSheetHost, color = uiColors().secondary, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
             }
             if (record.canEndLocally) item {
@@ -141,7 +141,7 @@ internal fun RecordPage(record: TransferRecord?, state: TransferUiState, back: (
                 BasicComponent(title = "发起时间", summary = dateText(record.createdAt))
                 BasicComponent(title = "运营商请求", summary = if (record.submitted) "已提交转移请求" else "尚未提交转移请求")
                 if (record.phase == Phase.ISSUED && record.webSheetId.isNotEmpty())
-                    ArrowPreference(title = "返回运营商网页", onClick = openWebSheet.takeIf { connected && !state.busy })
+                    ArrowPreference(title = "返回运营商网页", onClick = openWebSheet.takeIf { connected && state.host.supported && !state.busy })
             } }
         }
     }

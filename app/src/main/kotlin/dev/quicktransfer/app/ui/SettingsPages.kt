@@ -10,11 +10,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.quicktransfer.app.BuildConfig
 import dev.quicktransfer.app.R
+import dev.quicktransfer.app.core.Contract
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -110,6 +114,20 @@ private fun AccentSwatch(accent: Accent) {
 
 @Composable
 internal fun DiagnosticsPage(state: TransferUiState, back: () -> Unit, refresh: () -> Unit) {
+    val context = LocalContext.current
+    val host = state.host
+    val installedGms by produceState("", state.mode, host.connected, state.busy) {
+        if (!host.connected) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    val info = context.packageManager.getPackageInfo(Contract.GMS, 0)
+                    serviceVersion(info.versionName.orEmpty(), info.longVersionCode)
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) { "未找到 Google Play 服务" }
+                catch (_: SecurityException) { "无法读取已安装版本" }
+            }
+        } else value = ""
+    }
+    val version = if (host.connected) serviceVersion(host.version, host.versionCode) else installedGms
     PageFrame("连接状态", onBack = back, message = state.message,
         actions = { RefreshAction("刷新模块连接", !state.busy, refresh, state.busy) }) {
         item { Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -117,12 +135,22 @@ internal fun DiagnosticsPage(state: TransferUiState, back: () -> Unit, refresh: 
                 BasicComponent(title = "LSPosed", summary = state.framework)
                 BasicComponent(title = "Google Play 服务授权", summary = if (state.scopeGranted) "已授权" else "等待授权")
             BasicComponent(title = "服务连接", summary = if (state.host.connected) "已连接" else "未连接")
-            BasicComponent(title = "Google Play 服务", summary = state.host.version.ifBlank { "尚未读取" })
-            BasicComponent(title = "服务状态", summary = if (state.host.supported) "可用" else "请检查服务和模块版本")
+            BasicComponent(title = "Google Play 服务", summary = version.ifBlank { "尚未读取" })
+            BasicComponent(title = "服务状态", summary = when {
+                !host.connected -> "等待连接"
+                host.supported -> "可用"
+                else -> "转移接口不可用"
+            })
         } }
-        if (state.host.notice.isNotEmpty() && state.host.notice != state.message) item { StatusPanel(1, "连接提示", state.host.notice) }
+        if (state.host.notice.isNotEmpty() && state.host.notice != state.message) item { StatusPanel("连接提示", state.host.notice) }
         item { Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(title = "下载安装", summary = "在目标设备使用结果页的二维码或激活码")
         } }
     }
+}
+
+internal fun serviceVersion(name: String, code: Long): String = when {
+    code <= 0 -> name
+    name.isBlank() -> code.toString()
+    else -> "$name · $code"
 }

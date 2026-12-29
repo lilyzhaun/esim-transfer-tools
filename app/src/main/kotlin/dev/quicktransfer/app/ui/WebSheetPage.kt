@@ -32,6 +32,9 @@ import androidx.webkit.WebMessageCompat
 import dev.quicktransfer.app.core.*
 import dev.quicktransfer.app.data.WebSheetOutbox
 import dev.quicktransfer.app.ipc.HostRegistry
+import dev.quicktransfer.app.ipc.ITransferHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -43,64 +46,97 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 
 @Composable
-internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back: () -> Unit, connect: () -> Unit) {
-    var sheet by remember(record?.id) { mutableStateOf<WebSheetRequest?>(null) }
-    var error by remember(record?.id) { mutableStateOf("") }
-    var feedback by remember(record?.id) { mutableStateOf("") }
+internal fun WebSheetPage(readRecord: () -> TransferRecord?, state: TransferUiState, back: () -> Unit, connect: () -> Unit,
+    connection: ITransferHost? = HostRegistry.connection.collectAsState().value) {
+    val scope = rememberCoroutineScope()
+    val events = remember { Mutex() }
+    val record = readRecord()
+    val latestRecord by rememberUpdatedState(readRecord)
+    val latestBack by rememberUpdatedState(back)
+    val host = connection?.takeIf { record != null && state.host.connected && state.host.supported &&
+        state.host.executionMode == record.executionMode && state.mode.name == record.executionMode }
+    val latestHost by rememberUpdatedState(host)
+    // A replacement page owns new browser state. Acknowledgements already in flight outlive that change.
+    key(record?.id, record?.executionMode, record?.webSheetId) {
+        WebSheetContent(record, state, back, connect, scope, events, host, { latestHost }, { latestRecord() }, { latestBack() })
+    }
+}
+
+@Composable
+private fun WebSheetContent(record: TransferRecord?, state: TransferUiState, back: () -> Unit, connect: () -> Unit,
+    scope: CoroutineScope, events: Mutex, host: ITransferHost?, latestHost: () -> ITransferHost?,
+    latestRecord: () -> TransferRecord?, onClosed: () -> Unit) {
+    var sheet by remember { mutableStateOf<WebSheetRequest?>(null) }
+    var error by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
     var generation by rememberSaveable(record?.id) { mutableIntStateOf(0) }
     var currentHost by rememberSaveable(record?.webSheetId) { mutableStateOf(record?.webSheetHost.orEmpty()) }
     var pendingCount by remember { mutableIntStateOf(0) }
     var permissionSettings by remember { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
     val outbox = remember(context) { WebSheetOutbox(context) }
-    val scope = rememberCoroutineScope()
-    val events = remember { Mutex() }
-    val latestBack by rememberUpdatedState(back)
-    val latestRecord by rememberUpdatedState(record)
     val recordId = record?.id
+    val sheetId = record?.webSheetId.orEmpty()
+    fun current() = latestRecord()?.takeIf { it.id == recordId && it.executionMode == record?.executionMode && it.webSheetId == sheetId }
+    fun ready() = !finished && host != null && host === latestHost() && current()?.acceptsWebSheet(sheetId) == true
     suspend fun flush() {
         val id = recordId ?: return
-        val host = HostRegistry.connection.value ?: return
-        if (latestRecord?.phase?.running == true) return
+        if (host == null || !ready()) return
         sending = true
         try {
             val pending = withContext(Dispatchers.IO) { outbox.pending(id) }
             for (entry in pending) {
-                if (latestRecord?.webSheetId != entry.sheet) {
-                    withContext(Dispatchers.IO) { outbox.remove(entry.id) }
+                if (!ready()) break
+                if (entry.sheet != sheetId) {
+                    withContext(Dispatchers.IO) { outbox.reject(entry.id, "原验证页面已结束") }
                     continue
                 }
-                val result = withContext(Dispatchers.IO) { JSONObject(host.webSheetEvent(id, entry.sheet, entry.event)) }
-                withContext(Dispatchers.IO) { outbox.acknowledge(entry.id, result) }
+                val result = withContext(Dispatchers.IO) {
+                    val reply = JSONObject(host.webSheetEvent(id, entry.sheet, entry.event))
+                    outbox.acknowledge(entry.id, reply)
+                    reply
+                }
+                if (result.optBoolean("close")) {
+                    finished = true
+                    val live = latestRecord()
+                    if (live != null && live.id == id && live.executionMode == record?.executionMode &&
+                        (live.webSheetId.isEmpty() || live.webSheetId == sheetId)) onClosed()
+                    break
+                }
                 feedback = result.optString("message")
                 if (result.optBoolean("rejected")) continue
-                if (result.optBoolean("close")) { latestBack(); break }
                 if (WebSheetEvent.parse(entry.event).action == WebAction.CHECK_STATUS) break
             }
         } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
             feedback = "验证结果已暂存。${failure.message ?: "连接服务后重试保存"}"
         } finally {
             pendingCount = withContext(Dispatchers.IO) { outbox.pending(id).size }
             sending = false
         }
     }
-    LaunchedEffect(recordId, state.host.connected, record?.phase, record?.webSheetId) {
+    LaunchedEffect(host, record?.phase, record?.updatedAt) {
         // Host publication can change phase before Binder returns. Do not cancel an in-flight acknowledgement.
         scope.launch { events.withLock {
-        flush()
-        if (sheet == null && recordId != null && latestRecord?.webSheetId?.isNotEmpty() == true && HostRegistry.connection.value != null) {
+            if (current() == null || sheetId.isEmpty()) { loading = false; return@withLock }
+            flush()
+            if (sheet != null) return@withLock
+            if (host == null || recordId == null || !ready()) { loading = false; return@withLock }
+            loading = true
             try {
-                sheet = withContext(Dispatchers.IO) {
-                    val host = requireNotNull(HostRegistry.connection.value) { "服务已断开，请重新连接" }
-                    WebSheetRequest.parse(JSONObject(host.openWebSheet(recordId)))
+                val request = withContext(Dispatchers.IO) { WebSheetRequest.parse(JSONObject(host.openWebSheet(recordId))) }
+                if (ready()) {
+                    check(request.id == sheetId && request.host == current()?.webSheetHost)
+                    sheet = request
+                    error = ""
                 }
-                error = ""
-            } catch (failure: Exception) { error = "无法读取验证页面，请返回任务刷新状态"; loading = false }
-        } else if (sheet == null) {
-            loading = false
-        }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                error = "无法读取验证页面，请返回任务刷新状态"; loading = false
+            }
         } }
     }
     val colors = uiColors()
@@ -117,20 +153,21 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
             if (state.message.isNotBlank()) ActionMessage(state.message, dismissOperation,
                 Modifier.fillMaxWidth().padding(12.dp))
             if (request != null) WebSheetHeader(currentHost.ifBlank { request.host }, status)
-            if (!state.host.connected) {
-                Column(Modifier.padding(16.dp)) { EmptyState("服务已断开", "重新连接后继续原任务的网页验证。", "连接服务", connect) }
+            if (host == null && sheetId.isNotEmpty()) {
+                Column(Modifier.padding(16.dp)) { EmptyState(if (state.host.connected) "原服务暂不可用" else "服务已断开",
+                    "重新连接后继续原任务的网页验证。", "连接服务", connect) }
             } else if (error.isNotEmpty()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(error, color = colors.secondary, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.statusLiveRegion())
                     if (request != null) InlineAction("重新加载网页", !sending, { error = ""; generation++; loading = true }, Modifier.fillMaxWidth())
                 }
             }
-            if (pendingCount > 0) InlineAction("重试保存验证结果", state.host.connected && !sending,
+            if (pendingCount > 0) InlineAction("重试保存验证结果", ready() && !sending,
                 { scope.launch { events.withLock { flush() } } }, Modifier.padding(horizontal = 16.dp).fillMaxWidth())
             if (permissionSettings) InlineAction("打开权限设置", true, {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${Contract.APP}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }, Modifier.padding(horizontal = 16.dp).fillMaxWidth())
-            if (request == null && !loading && error.isEmpty() && state.host.connected) {
+            if (request == null && !loading && error.isEmpty() && (sheetId.isEmpty() || finished)) {
                 Column(Modifier.padding(16.dp)) { EmptyState("验证页面已结束", "返回任务查看最新结果。", "返回任务", back) }
             }
             if (feedback.isNotEmpty()) Text(feedback, color = colors.secondary, fontSize = 14.sp, lineHeight = 21.sp,
@@ -142,12 +179,16 @@ internal fun WebSheetPage(record: TransferRecord?, state: TransferUiState, back:
                     onLocation = { currentHost = it }, onLoading = { loading = it }, onError = { error = it; loading = false }, onEvent = { raw ->
                         scope.launch {
                             events.withLock {
+                                if (finished || current() == null) return@withLock
                                 try {
                                     withContext(Dispatchers.IO) { outbox.add(requireNotNull(recordId), request.id, raw) }
                                     pendingCount = withContext(Dispatchers.IO) { outbox.pending(requireNotNull(recordId)).size }
-                                    if (HostRegistry.connection.value == null) feedback = "验证结果已暂存，连接服务后将继续保存"
+                                    if (latestHost() == null) feedback = "验证结果已暂存，连接服务后将继续保存"
                                     else flush()
-                                } catch (failure: Exception) { feedback = failure.message ?: "验证结果未能保存，请保持当前页面并重试" }
+                                } catch (failure: Exception) {
+                                    if (failure is CancellationException) throw failure
+                                    feedback = failure.message ?: "验证结果未能保存，请保持当前页面并重试"
+                                }
                             }
                         }
                     })

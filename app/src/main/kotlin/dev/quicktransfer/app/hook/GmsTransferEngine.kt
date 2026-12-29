@@ -6,7 +6,7 @@ import android.telephony.SubscriptionInfo
 import dev.quicktransfer.app.core.SourceLine
 import dev.quicktransfer.app.core.TargetDevice
 
-/** Version-specific bridge; eligibility and transfer dispatch belong to GMS. */
+/** Interface-checked bridge; eligibility and transfer dispatch belong to GMS. */
 internal class GmsTransferEngine(private val context: Context, private val gms: GmsReflection,
     private val profiles: GmsCarrierProfiles = GmsCarrierProfiles(gms)) {
     private val engine by lazy { requireNotNull(gms.static("cehp", "g", context)).also { gms.call(it, "q") } }
