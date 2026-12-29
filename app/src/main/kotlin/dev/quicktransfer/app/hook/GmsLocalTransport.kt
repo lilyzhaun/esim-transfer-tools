@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Parcel
 import android.os.Parcelable
 import dev.quicktransfer.app.core.awaitNativeReply
-import io.github.libxposed.api.XposedModule
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
@@ -22,14 +21,14 @@ internal class GmsLocalTransport(private val context: Context, private val gms: 
     fun ensureActive() { check(current.get()?.closed != true) { "原转移会话已结束" } }
     fun isActive() = current.get()?.closed != true
 
-    fun installHooks(module: XposedModule) {
-        module.hook(gms.declared("cdvd", "a")).intercept { chain -> current.get()?.state ?: chain.proceed() }
-        module.hook(gms.declared("cdut", "h", Context::class.java)).intercept { chain -> current.get()?.d2d ?: chain.proceed() }
-        module.hook(gms.declared("cehp", "e", gms.type("com.google.android.gms.esim.ProfileTransferData"))).intercept { chain ->
+    fun planHooks(plan: GmsHookPlan) {
+        plan.intercept(gms.declared("cdvd", "a")) { chain -> current.get()?.state ?: chain.proceed() }
+        plan.intercept(gms.declared("cdut", "h", Context::class.java)) { chain -> current.get()?.d2d ?: chain.proceed() }
+        plan.intercept(gms.declared("cehp", "e", gms.type("com.google.android.gms.esim.ProfileTransferData"))) { chain ->
             // This profile already contains the user's real target identity, not this host's eUICC.
             if (current.get() != null) chain.args[0] else chain.proceed()
         }
-        module.hook(gms.declared("cdwe", "a", gms.type("com.google.android.gms.esim.internal.MessagePayload"))).intercept { chain ->
+        plan.intercept(gms.declared("cdwe", "a", gms.type("com.google.android.gms.esim.internal.MessagePayload"))) { chain ->
             val endpoint = requireNotNull(chain.thisObject)
             val exchange = endpoints[endpoint]
             if (exchange == null) chain.proceed() else exchange(requireNotNull(chain.args[0]))

@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 package dev.quicktransfer.app.hook
 
-import io.github.libxposed.api.XposedModule
 import org.json.JSONObject
 import java.util.UUID
 
-/** Read-only observers of the version-mapped GMS HTTP boundary; no request/response replacement. */
+/** Read-only observers of the resolved GMS HTTP boundary; no request/response replacement. */
 internal class GmsHttpTrace(private val gms: GmsReflection, private val journal: HostJournal,
     private val task: () -> String?) {
     private val request = ThreadLocal<String>()
-    fun install(module: XposedModule) {
+    fun planHooks(plan: GmsHookPlan) {
         // wxa logs getHeaderFields(), its serialized body and redirect responses through wxm.a.
-        module.hook(gms.declared("wxm", "a", String::class.java)).intercept { chain ->
+        plan.intercept(gms.declared("wxm", "a", String::class.java)) { chain ->
             task()?.let { id -> journal.detail(id, "gms-native-log", JSONObject()
                 .put("traceId", request.get()).put("text", chain.args[0])) }
             chain.proceed()
         }
-        module.hook(gms.declared("wxa", "a", gms.type("wxd"), Int::class.javaPrimitiveType!!)).intercept { chain ->
+        plan.intercept(gms.declared("wxa", "a", gms.type("wxd"), Int::class.javaPrimitiveType!!)) { chain ->
             val id = task() ?: return@intercept chain.proceed()
             val parent = request.get()
             val trace = UUID.randomUUID().toString()

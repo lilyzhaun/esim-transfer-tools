@@ -4,7 +4,6 @@ package dev.quicktransfer.app.hook
 import android.net.Uri
 import android.os.Build
 import dev.quicktransfer.app.core.*
-import io.github.libxposed.api.XposedModule
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -43,18 +42,18 @@ internal class GmsCarrierProfiles(private val gms: GmsReflection) {
         false, false, "", false, 0, false, false, false, false,
         false, !config.temporaryToken, 120_000L, false, emptyList<Int>(), emptyList<Int>(), false, !config.androidClient)
 
-    fun installHooks(module: XposedModule) {
-        module.hook(gms.declared("cehp", "c", android.telephony.SubscriptionInfo::class.java,
-            gms.type("com.google.android.gms.esim.CarrierInfo"))).intercept { chain ->
+    fun planHooks(plan: GmsHookPlan) {
+        plan.intercept(gms.declared("cehp", "c", android.telephony.SubscriptionInfo::class.java,
+            gms.type("com.google.android.gms.esim.CarrierInfo"))) { chain ->
             presentSourceProfile(requireNotNull(chain.proceed()))
         }
-        module.hook(gms.declared("cehp", "b", android.telephony.SubscriptionInfo::class.java)).intercept { chain ->
+        plan.intercept(gms.declared("cehp", "b", android.telephony.SubscriptionInfo::class.java)) { chain ->
             presentSourceDevice(requireNotNull(chain.proceed()))
         }
-        module.hook(gms.declared("cejo", "b", Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!)).intercept { chain ->
+        plan.intercept(gms.declared("cejo", "b", Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!)) { chain ->
             select(chain.proceed(), chain.args[0] as Int, chain.args[1] as Boolean)
         }
-        module.hook(gms.declared("wwv", "e", String::class.java, String::class.java, String::class.java, String::class.java)).intercept { chain ->
+        plan.intercept(gms.declared("wwv", "e", String::class.java, String::class.java, String::class.java, String::class.java)) { chain ->
             val config = current
             when {
                 config == null || config.androidClient -> chain.proceed()
@@ -62,10 +61,10 @@ internal class GmsCarrierProfiles(private val gms: GmsReflection) {
                 else -> "PRD-TS43 ${Build.MODEL} client-Primary-ODSA OS-Android/${Build.VERSION.RELEASE}"
             }
         }
-        module.hook(gms.declared("wwv", "h", Uri.Builder::class.java, List::class.java, gms.type("wwn"))).intercept { chain ->
+        plan.intercept(gms.declared("wwv", "h", Uri.Builder::class.java, List::class.java, gms.type("wwn"))) { chain ->
             chain.proceed().also { addProvisioning(chain.args[0] as Uri.Builder) }
         }
-        module.hook(gms.declared("wwv", "i", JSONObject::class.java, List::class.java, gms.type("wwn"))).intercept { chain ->
+        plan.intercept(gms.declared("wwv", "i", JSONObject::class.java, List::class.java, gms.type("wwn"))) { chain ->
             chain.proceed().also { addProvisioning(chain.args[0] as JSONObject) }
         }
     }

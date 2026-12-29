@@ -15,6 +15,9 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Delete
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun HistoryPage(records: List<TransferRecord>, delete: (String) -> String = { "" },
@@ -84,3 +87,6 @@ internal fun HistoryPage(records: List<TransferRecord>, delete: (String) -> Stri
         DialogText("仅删除本机记录，不会撤销运营商申请。")
     }
 }
+
+internal fun dateText(time: Long): String = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
+    .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(time))

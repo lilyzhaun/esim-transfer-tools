@@ -20,7 +20,6 @@ object Contract {
     const val SOURCE_ACTIVITY = "$GMS.esim.ui.EsimTransferSourceActivity"
     const val SOURCE_IMPL = "$GMS.esim.ui.EsimTransferSourceChimeraActivity"
     const val MAIN_ACTIVITY = "dev.quicktransfer.app.MainActivity"
-    const val VERSION = 264330035L
 
     /** The host writes inside Google Play services, where application sandboxes do not separate modules. */
     fun hostDirectory(name: String, appId: String = APP): String =
@@ -104,18 +103,34 @@ data class HostSnapshot(val connected: Boolean = false, val version: String = ""
     val api: Int = 0, val supported: Boolean = false, val sources: List<SourceLine> = emptyList(),
     val records: List<TransferRecord> = emptyList(), val notice: String = "", val catalog: CarrierCatalog = CarrierCatalog(),
     val supportsLocalTaskEnd: Boolean = false, val supportsDetailedLogs: Boolean = false,
-    val executionMode: String = ExecutionMode.GMS.name) {
+    val executionMode: String = ExecutionMode.GMS.name,
+    val logRevisions: Map<String, Long> = emptyMap(), val historyIncomplete: Boolean = false) {
     fun json() = JSONObject().put("version", version).put("versionCode", versionCode).put("api", api).put("supported", supported)
         .put("sources", JSONArray(sources.map { it.json() })).put("records", JSONArray(records.map { it.json() })).put("notice", notice).put("catalog", catalog.json())
         .put("supportsLocalTaskEnd", supportsLocalTaskEnd)
         .put("supportsDetailedLogs", supportsDetailedLogs)
+        .put("logRevisions", JSONObject(logRevisions as Map<*, *>))
+        .put("historyIncomplete", historyIncomplete)
         .put("executionMode", executionMode)
     companion object {
-        fun parse(raw: String): HostSnapshot { val j = JSONObject(raw); return HostSnapshot(true, j.optString("version"), j.optLong("versionCode"),
-            j.optInt("api"), j.optBoolean("supported"), j.optJSONArray("sources").objects().map(SourceLine::parse),
-            j.optJSONArray("records").objects().filter(JSONObject::isGmsRecord).map(TransferRecord::parse), j.optString("notice"), CarrierCatalog.parse(j.optJSONObject("catalog")),
-            j.optBoolean("supportsLocalTaskEnd"), j.optBoolean("supportsDetailedLogs"), j.optString("executionMode", ExecutionMode.GMS.name)) }
+        fun parse(raw: String): HostSnapshot {
+            val j = JSONObject(raw)
+            val rows = j.optJSONArray("records")
+            var incomplete = j.optBoolean("historyIncomplete") || (j.has("records") && rows == null)
+            val saved = rows.historyRecords { incomplete = true }
+            return HostSnapshot(true, j.optString("version"), j.optLong("versionCode"),
+                j.optInt("api"), j.optBoolean("supported"), j.optJSONArray("sources").objects().map(SourceLine::parse),
+                saved, j.optString("notice"), CarrierCatalog.parse(j.optJSONObject("catalog")),
+                j.optBoolean("supportsLocalTaskEnd"),
+                j.optBoolean("supportsDetailedLogs"), j.optString("executionMode", ExecutionMode.GMS.name),
+                j.logRevisions(), incomplete)
+        }
     }
+}
+
+internal fun JSONObject.logRevisions(): Map<String, Long> {
+    val values = optJSONObject("logRevisions") ?: return emptyMap()
+    return values.keys().asSequence().filter { taskIdPattern.matches(it) }.associateWith { values.optLong(it).coerceAtLeast(0) }
 }
 
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

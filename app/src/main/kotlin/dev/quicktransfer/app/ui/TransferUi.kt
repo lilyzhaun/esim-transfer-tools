@@ -62,6 +62,10 @@ fun TransferUi(model: TransferViewModel = viewModel()) {
     var rootRequest by remember { mutableStateOf<RootPage?>(null) }
     var recordId by rememberSaveable { mutableStateOf<String?>(null) }
     val page = pages.lastOrNull()
+    fun selectTarget(target: TargetDevice?) {
+        targetId = target?.id; targetName = target?.name.orEmpty()
+        eid = target?.eid.orEmpty(); imei = target?.imei.orEmpty(); targetDetails = target?.details ?: TargetDetails()
+    }
     fun navigate(route: String) { if (pages.lastOrNull() != route) { model.clearMessage(); pages += route } }
     fun startTransfer(source: SourceLine) {
         model.start(source, TargetDevice(targetId ?: java.util.UUID.randomUUID().toString(), targetName.ifBlank { "本次目标设备" }, eid, imei, targetDetails)) {
@@ -148,11 +152,9 @@ fun TransferUi(model: TransferViewModel = viewModel()) {
                           val initial = liveDevices.firstOrNull { it.id == editId } ?: if (useEditedTarget && editId != null)
                               TargetDevice(requireNotNull(editId), targetName.ifBlank { "本次目标设备" }, eid, imei, targetDetails) else null
                           DeviceEditor(initial, back,
-                             { device ->
-                                 model.library.save(device)
-                                 if (useEditedTarget || targetId == device.id) {
-                                     targetId = device.id; targetName = device.name; eid = device.eid; imei = device.imei; targetDetails = device.details
-                                 }
+                              { device, replace ->
+                                  val saved = model.library.save(device, replace)
+                                  if (useEditedTarget || targetId == device.id || targetId == saved.id) selectTarget(saved)
                                  if (useEditedTarget) {
                                       useEditedTarget = false
                                        val flowIndex = pages.indexOfLast { it == "local_transfer" }
@@ -161,14 +163,14 @@ fun TransferUi(model: TransferViewModel = viewModel()) {
                                  } else back()
                              }, {
                                  editId?.let(model.library::delete)
-                                 if (targetId == editId) { targetId = null; targetName = "" }
-                                 back()
-                             })
+                                  if (targetId == editId) selectTarget(null)
+                                  back()
+                              }, devices = liveDevices)
                      }
                     entry<TargetPickerRoute> {
                         val liveDevices by model.library.targets.collectAsState()
                          TargetPicker(liveDevices, back, { editId = null; useEditedTarget = true; navigate("device") }) {
-                        targetId = it.id; targetName = it.name; eid = it.eid; imei = it.imei; targetDetails = it.details; back()
+                         selectTarget(it); back()
                     } }
                     entry<SourcePickerRoute> {
                         val liveState by model.state.collectAsState()
@@ -184,7 +186,8 @@ fun TransferUi(model: TransferViewModel = viewModel()) {
                     entry<WebSheetRoute> {
                         val liveState by model.state.collectAsState()
                         val liveRecords by model.library.records.collectAsState()
-                        WebSheetPage(liveRecords.firstOrNull { it.id == recordId }, liveState, back, model::connect)
+                        WebSheetPage({ liveRecords.firstOrNull { it.id == recordId } }, liveState,
+                            { if (pages.lastOrNull() == "websheet") back() }, model::connect)
                     }
                     entry<AboutRoute> { AboutPage(back, { navigate("license") }, active = page == "about") }
                     entry<LicenseRoute> { LicensePage(back) }

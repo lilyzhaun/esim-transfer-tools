@@ -1,28 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 package dev.quicktransfer.app.ui
 
-import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.quicktransfer.app.core.*
@@ -31,10 +20,6 @@ import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.*
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun TransferPage(state: TransferUiState, source: SourceLine?, records: List<TransferRecord>, targetName: String,
@@ -59,16 +44,7 @@ internal fun TransferPage(state: TransferUiState, source: SourceLine?, records: 
                 onClick = modes.takeIf { active && !state.busy })
         } }
         if (!state.host.connected || !state.host.supported || state.host.notice.isNotBlank()) item {
-            val connected = state.host.connected && state.host.supported && state.host.notice.isBlank()
-            StatusPanel(1,
-                 when { connected -> "服务已连接"; state.host.connected -> "服务暂不可用"; state.busy -> "正在连接服务"; else -> "准备连接模块" },
-                when {
-                    state.host.notice.isNotEmpty() -> state.host.notice
-                     connected -> "选择源线路，填写目标身份后获取激活码。"
-                    state.scopeGranted -> "已完成授权，连接服务后即可读取本机线路。"
-                     else -> stringResource(R.string.enable_module, stringResource(R.string.app_name))
-                 }, if (!connected) if (state.frameworkConnected && state.scopeGranted) "连接服务" else "打开 LSPosed" else null,
-                 if (state.frameworkConnected && state.scopeGranted) connect else manager, enabled = active && !state.busy)
+            ConnectionStatus(state, active && !state.busy, connect, manager)
         }
         if (running != null) item {
             Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -125,68 +101,22 @@ internal fun TransferPage(state: TransferUiState, source: SourceLine?, records: 
 }
 
 @Composable
-internal fun IdentityFields(eid: String, imei: String, onEid: (String) -> Unit, onImei: (String) -> Unit, enabled: Boolean = true) {
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextField(value = eid, onValueChange = { onEid(it.filterNot(Char::isWhitespace)) }, label = "目标 EID", enabled = enabled,
-                singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Next) }))
-            IdentityHint("32 位数字 · ${eid.length}/32", if (eid.length >= 32) IdentityRules.eidError(eid) else null)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextField(value = imei, onValueChange = { onImei(it.filterNot(Char::isWhitespace)) }, label = "目标 IMEI", enabled = enabled,
-                singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focus.clearFocus() }))
-            IdentityHint("目标设备的 15 位 IMEI", if (imei.length >= 15) IdentityRules.imeiError(imei) else null)
-        }
+private fun ConnectionStatus(state: TransferUiState, enabled: Boolean, connect: () -> Unit, manager: () -> Unit) {
+    val title = when {
+        state.host.connected -> "服务暂不可用"
+        state.busy -> "正在连接服务"
+        else -> "准备连接模块"
     }
-}
-
-@Composable
-private fun IdentityHint(hint: String, error: String?) {
-    Text(error ?: hint, modifier = Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, lineHeight = 19.sp,
-        color = if (error == null) uiColors().secondary else MiuixTheme.colorScheme.error)
-}
-
-@Composable
-private fun warningColors(): Pair<Color, Color> = if (LocalDarkTheme.current) Color(0xFF3D310F) to Color(0xFFF9E5AD)
-    else Color(0xFFFAF0D9) to Color(0xFF644B19)
-
-@Composable
-internal fun StatusPanel(tone: Int, title: String, summary: String, action: String? = null, click: () -> Unit = {}, enabled: Boolean = true) {
-    val dark = LocalDarkTheme.current
-    val (background, ink) = when (tone) {
-        0 -> if (dark) Color(0xFF133B2A) to Color(0xFFC0EDD2) else Color(0xFFE0F4E7) to Color(0xFF16472E)
-        2 -> if (dark) Color(0xFF4C2025) to Color(0xFFFFD9DE) else Color(0xFFFBE6E6) to Color(0xFF742B34)
-        else -> warningColors()
+    val summary = when {
+        state.host.notice.isNotEmpty() -> state.host.notice
+        state.scopeGranted -> "已完成授权，连接服务后即可读取本机线路。"
+        else -> stringResource(R.string.enable_module, stringResource(R.string.app_name))
     }
-    Card(Modifier.fillMaxWidth().statusLiveRegion(), insideMargin = PaddingValues(20.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).background(background, CircleShape), contentAlignment = Alignment.Center) {
-                    if (tone == 0) CompletionMark(Modifier.size(22.dp), ink)
-                    else Icon(MiuixIcons.Info, null, tint = ink, modifier = Modifier.size(22.dp))
-                }
-                Text(title, Modifier.weight(1f), fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Text(summary, color = uiColors().secondary, fontSize = 14.sp, lineHeight = 22.sp)
-            if (action != null) InlineAction(action, enabled, click)
-        }
+    val (label, action) = when {
+        state.frameworkConnected && state.scopeGranted -> "连接服务" to connect
+        else -> "打开 LSPosed" to manager
     }
-}
-
-@Composable
-internal fun EmptyState(title: String, summary: String, action: String? = null, click: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Icon(MiuixIcons.File, null, tint = uiColors().secondary, modifier = Modifier.size(40.dp))
-        Text(title, fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Text(summary, color = uiColors().secondary, fontSize = 15.sp, lineHeight = 23.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        if (action != null) PrimaryAction(LocalRouteActive.current, click) { Text(action) }
-    }
+    StatusPanel(title, summary, label, action, enabled)
 }
 
 @Composable
@@ -211,78 +141,3 @@ internal fun SourcePicker(sources: List<SourceLine>, selected: Int?, back: () ->
         } }
     }
 }
-
-@Composable
-internal fun DevicesPage(devices: List<TargetDevice>, add: () -> Unit, edit: (String) -> Unit) {
-    val active = LocalRouteActive.current
-    PageFrame("设备", actions = { if (devices.isNotEmpty()) IconAction(MiuixIcons.Add, "添加目标设备", add, enabled = active) }) {
-        if (devices.isEmpty()) item { EmptyState("保存你的目标设备", "填写一次 EID 和 IMEI，下一次转移时直接选择。", "添加设备", add) }
-        else items(devices, key = { it.id }) { device ->
-            Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                ArrowPreference(title = device.name, summary = "EID 尾号 ${device.eid.takeLast(6)}\nIMEI 尾号 ${device.imei.takeLast(4)}",
-                    onClick = ({ edit(device.id) }).takeIf { active }, startAction = { Icon(MiuixIcons.Phone, null, Modifier.size(24.dp)) })
-            }
-        }
-    }
-}
-
-@Composable
-internal fun TargetPicker(devices: List<TargetDevice>, back: () -> Unit, add: () -> Unit, select: (TargetDevice) -> Unit) {
-    PageFrame("选择目标设备", onBack = back) {
-        if (devices.isEmpty()) item { EmptyState("还没有保存的设备", "添加目标设备后，可直接用于本次转移。", "添加设备", add) }
-        items(devices, key = { it.id }) { device -> Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-            ArrowPreference(title = device.name, summary = "EID 尾号 ${device.eid.takeLast(6)}", onClick = { select(device) })
-        } }
-    }
-}
-
-@Composable
-internal fun DeviceEditor(device: TargetDevice?, back: () -> Unit, save: (TargetDevice) -> Unit, delete: () -> Unit) {
-    val active = LocalRouteActive.current
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    var name by rememberSaveable(device?.id) { mutableStateOf(device?.name.orEmpty()) }
-    var eid by rememberSaveable(device?.id) { mutableStateOf(device?.eid.orEmpty()) }
-    var imei by rememberSaveable(device?.id) { mutableStateOf(device?.imei.orEmpty()) }
-    var details by rememberSaveable(device?.id, stateSaver = TargetDetailsSaver) { mutableStateOf(device?.details ?: TargetDetails()) }
-    var expanded by rememberSaveable(device?.id) { mutableStateOf(details.fields().values.any(String::isNotEmpty)) }
-    var showDelete by remember { mutableStateOf(false) }
-    var deletePending by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    val valid = IdentityRules.valid(eid, imei) && details.error() == null
-    PageFrame(if (device == null) "添加设备" else "编辑设备", onBack = back,
-        message = feedback, dismissMessage = { feedback = "" }) {
-        item { TextField(name, { name = it.take(80) }, label = "设备名称", singleLine = true, modifier = Modifier.fillMaxWidth()) }
-        item { IdentityFields(eid, imei, { eid = it }, { imei = it }) }
-        item { InlineAction(if (expanded) "收起补充信息" else "更多设备信息", true, { expanded = !expanded }, Modifier.fillMaxWidth()) }
-        if (expanded) item { TargetDetailFields(details, targetDetailLabels.keys.toList(), { details = it }) }
-        else details.error()?.let { message -> item { Text(message, color = MiuixTheme.colorScheme.error, fontSize = 13.sp) } }
-        item { Text("填写最终下载 eSIM 的设备身份。信息保存在本机，可随时编辑。", color = uiColors().secondary, fontSize = 14.sp, lineHeight = 21.sp) }
-        item {
-            if (!valid) Text(IdentityRules.eidError(eid) ?: IdentityRules.imeiError(imei) ?: details.error().orEmpty(),
-                color = uiColors().secondary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            PrimaryAction(active && !saving && valid, {
-                saving = true; feedback = ""; keyboard?.hide(); focus.clearFocus()
-                try { save(TargetDevice(device?.id ?: java.util.UUID.randomUUID().toString(), name.ifBlank { "目标设备" }, eid, imei, details)) }
-                catch (error: Exception) {
-                    Log.e("QuickTransferUi", "目标设备保存失败", error)
-                    feedback = "设备未能保存，请检查存储空间后重试；填写内容已保留"
-                    saving = false
-                }
-            }, Modifier.fillMaxWidth()) { Text(if (saving) "正在保存…" else "保存设备") }
-        }
-        if (device != null) item { InlineAction("删除此设备", active && !saving, { showDelete = true }, Modifier.fillMaxWidth()) }
-    }
-    ConfirmationDialog(showDelete, "删除目标设备？", "删除设备", dismiss = { showDelete = false; deletePending = false },
-        confirm = { deletePending = true; showDelete = false }, afterDismiss = { if (deletePending) {
-            deletePending = false
-            try { delete() } catch (error: Exception) {
-                Log.e("QuickTransferUi", "目标设备删除失败", error); feedback = "设备未能删除，请重试"
-            }
-        } }) {
-        DialogText("仅移除本机保存的设备信息，已有转移记录仍然保留。")
-    }
-}
-
-internal fun dateText(time: Long): String = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(time))

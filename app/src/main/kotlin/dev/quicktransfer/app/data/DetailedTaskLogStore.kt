@@ -2,6 +2,7 @@
 package dev.quicktransfer.app.data
 
 import org.json.JSONObject
+import dev.quicktransfer.app.core.taskIdPattern
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -10,13 +11,17 @@ import java.util.UUID
 
 /** Export-only, append-only evidence. Never passed to the summary log or a Binder String. */
 class DetailedTaskLogStore(private val root: File) {
+    private val revisions = mutableMapOf<String, Long>()
+    /** Evidence only grows. Cache lengths for unchanged history instead of scanning files on every snapshot. */
+    @Synchronized fun revision(id: String): Long = revisions.getOrPut(id) { snapshot(id).sumOf { it.length } }
     private fun directory(id: String): File {
-        require(id.matches(Regex("[A-Za-z0-9-]{1,80}"))) { "任务编号无效" }
+        require(id.matches(taskIdPattern)) { "任务编号无效" }
         return File(root, id)
     }
     @Synchronized fun append(id: String, kind: String, value: JSONObject) {
         val entry = JSONObject().put("time", System.currentTimeMillis()).put("kind", kind)
             .put("thread", Thread.currentThread().name).put("data", value)
+        revisions.remove(id)
         File(directory(id).apply { mkdirs() }, "events.jsonl").appendText(entry.toString() + "\n", Charsets.UTF_8)
     }
     /** Consume the entire decoded HTTP body to disk, keeping only the protocol parser's limit in RAM. */
@@ -44,6 +49,7 @@ class DetailedTaskLogStore(private val root: File) {
             complete = !metadata.optBoolean("responseBodyLimitReached")
             return preview.toByteArray()
         } finally {
+            synchronized(this) { revisions.remove(id) }
             metadata.put("responseBodyBytes", size).put("responseBodyComplete", complete)
         }
     }

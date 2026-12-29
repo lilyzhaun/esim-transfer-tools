@@ -17,19 +17,12 @@ import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 import java.util.UUID
 
-data class TransferUiState(val host: HostSnapshot = HostSnapshot(), val framework: String = "未连接 LSPosed",
-    val frameworkConnected: Boolean = false, val scopeGranted: Boolean = false, val busy: Boolean = false,
-    val message: String = "", val sources: List<SourceLine> = emptyList(),
-    val mode: ExecutionMode = ExecutionMode.GMS,
-    val archivedTaskIds: Set<String> = emptySet(), val logModes: Set<String> = emptySet(),
-    val dataRevision: Long = 0,
-    val preparingTransfer: Boolean = false, val supportsLocalSim: Boolean = true)
-
 class TransferViewModel(application: Application) : AndroidViewModel(application) {
-    val library = (application as TransferApplication).library
-    private val taskLogs = (application as TransferApplication).taskLogs
     private val app = application as TransferApplication
-    private val mutable = MutableStateFlow(TransferUiState(supportsLocalSim = app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)))
+    val library = app.library
+    private val mutable = MutableStateFlow(TransferUiState(supportsLocalSim = app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY) ||
+        app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY_SUBSCRIPTION),
+        supportsUsbReader = app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST)))
     val state = mutable.asStateFlow()
     init {
         viewModelScope.launch { TransferApplication.framework.collect { service ->
@@ -41,17 +34,9 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             } catch (_: XposedService.ServiceException) { mutable.update { it.copy(message = "框架连接已中断，请重新打开管理器") } }
         } }
         viewModelScope.launch { HostRegistry.snapshot.collect { snapshot ->
-            library.merge(snapshot.records)
-            mutable.update {
-                val message = when {
-                    snapshot.notice.isNotBlank() && snapshot.notice != it.host.notice -> snapshot.notice
-                    snapshot.notice.isBlank() && it.message == it.host.notice -> ""
-                    else -> it.message
-                }
-                it.copy(host = snapshot, sources = snapshot.sources, message = message)
-            }
+            mutable.update { it.withSnapshot(snapshot) }
         } }
-        viewModelScope.launch { app.sharedData.archives.ids.collect { ids -> mutable.update { it.copy(archivedTaskIds = ids) } } }
+        viewModelScope.launch { app.sharedData.archives.versions.collect { versions -> mutable.update { it.copy(archives = versions) } } }
         viewModelScope.launch { HostRegistry.snapshots.collect { snapshots -> mutable.update { state ->
             state.copy(logModes = snapshots.filterValues { it.connected && it.supportsDetailedLogs }.keys.map { it.name }.toSet())
         } } }
@@ -61,7 +46,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             ?.putInt(Contract.APP_UID, Process.myUid())?.putString(Contract.DISCOVERY, UUID.randomUUID().toString())?.commit()
         Unit
     }
-    internal val supportsUsbReader = app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST)
+    internal val supportsUsbReader get() = state.value.supportsUsbReader
     internal val usbReaderState get() = app.usbReader.state
     internal fun readUsbReader() {
         if (supportsUsbReader) viewModelScope.launch { app.usbReader.scan() }
@@ -113,7 +98,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             var id: String? = null
             try {
-                check(library.records.value.none { it.blocksNewTransfer }) { "已有转移任务等待结果，请先处理原任务" }
+                app.checkNewTransfer()
                 val host = requireNotNull(HostRegistry.connection.value) { "服务尚未连接" }
                 id = withContext(Dispatchers.IO) {
                     val request = JSONObject().put("subId", source.subId).put("target", target.json())
@@ -138,26 +123,13 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         }
         library.deleteRecord(id); app.sharedData.deleteLogs(id); ""
     } catch (error: Exception) { error.message ?: "删除未完成，请重试" }
-    suspend fun taskLog(id: String, refresh: Boolean): TaskLog? = withContext(Dispatchers.IO) {
-        if (!refresh) return@withContext taskLogs.read(id)
-        val record = library.records.value.firstOrNull { it.id == id } ?: return@withContext taskLogs.read(id)
-        val host = app.sharedData.owner(record)
-        if (host != null) {
-            try { app.sharedData.syncRecord(record, host, record.executionMode in mutable.value.logModes ||
-                record.executionMode == mutable.value.host.executionMode && mutable.value.host.supportsDetailedLogs) }
-            catch (error: Exception) { if (error is CancellationException || taskLogs.read(id) == null) throw error }
-        }
-        taskLogs.read(id)
-    }
     fun resume(id: String) = action { checkRecordMode(id); it.resumePolling(id) }
-    suspend fun exportTaskLog(id: String, uri: Uri) = withContext(Dispatchers.IO) {
-        val record = requireNotNull(library.records.value.firstOrNull { it.id == id }) { "任务不存在" }
-        val archives = app.sharedData.archives
-        val host = app.sharedData.owner(record)
-        if (host != null) try { app.sharedData.syncRecord(record, host) }
-            catch (error: Exception) { if (error is CancellationException || !archives.contains(id)) throw error }
-        check(archives.contains(id)) { "详细日志尚未同步，请连接服务后重试" }
-        requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri, "wt")).use { archives.copyTo(id, it) }
+
+    suspend fun taskLog(id: String, refresh: Boolean) = app.sharedData.taskLog(id, refresh) {
+        mutable.value.supportsDetailedLog(it)
+    }
+    suspend fun exportTaskLog(id: String, uri: Uri, allowOlder: Boolean) = app.sharedData.exportTaskLog(id, allowOlder) {
+        requireNotNull(app.contentResolver.openOutputStream(uri, "wt"))
     }
     fun syncHistory() {
         if (mutable.value.busy) return
@@ -165,7 +137,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 discover()
-                withContext(Dispatchers.IO) { HostRegistry.connection.value?.refresh() }
+                app.sharedData.refreshHistory()
                 mutable.update { it.copy(message = app.sharedData.notice.value.ifBlank { "记录已刷新" }) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
