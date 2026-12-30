@@ -1,30 +1,43 @@
 # eSIM Transfer Tools
 
-Android application for transferring a SIM from the current Android device through Google Play services and inspecting SIM cards in USB readers.
+**SIM to eSIM on Android with LSPosed · Offline USB SIM card reader diagnostics**
 
-[Downloads](https://github.com/lilyzhaun/esim-transfer-tools/releases) · [简体中文](README.zh-CN.md)
+Moving your number to a new phone? Use **eSIM Transfer** on the Android phone that holds your physical SIM to request an eSIM for the new device through Google Play services (GMS). Your carrier decides whether the line is eligible.
+
+[Download the signed APK](https://github.com/lilyzhaun/esim-transfer-tools/releases) · [Build from source](#building) · [简体中文](README.zh-CN.md)
+
+## What do you want to do?
+
+- **Switch phones.** Have the receiving device's EID and IMEI ready. If the carrier returns an activation code, scan the QR code on the receiving device or enter the code manually.
+- **Finish a pending transfer.** Open the original transfer in History to complete carrier verification or check its status when available. If the result is unclear, confirm it with your carrier before submitting another request.
+- **Identify a SIM without a phone slot.** The source build can read the operator and the last digits of the ICCID through a USB CCID reader. This check works offline without LSPosed.
 
 ## How it works
 
-This diagram shows the transfer paths in the official signed APK. Builds from this repository use Google Play services for transfers and the USB reader for read-only diagnostics.
+The **official signed APK** shown below includes additional carrier support and can initiate a transfer from a USB reader. **Builds from this repository** use GMS for transfers from the phone's SIM. USB access in these builds is read-only.
 
 ![Official APK workflow, from SIM access through carrier verification to the transfer result](media/transfer-workflow-en.png)
 
-## Use
+## Transfer a SIM with LSPosed and Google Play services
 
-Enable the module in LSPosed, select Google Play services in its scope, and reload Google Play services. Open the app and connect the service. Select the source SIM, enter the target EID and IMEI and any carrier-required fields, then complete the system's source-device verification. Use the result on the target device.
+The app runs on Android 13 or later and uses a Simplified Chinese interface. See [简体中文](README.zh-CN.md) for the button labels.
 
-The interface uses miuix and provides configurable appearance, floating navigation, saved targets, and persistent transfer history. Download information does not by itself confirm installation on the target device. Availability depends on the carrier, account, and devices.
+1. Enable **eSIM Transfer** in LSPosed, include **Google Play services** in the module scope, then reload Google Play services.
+2. Open the app and check **Settings → Connection status**. Connect the service, then select the source SIM under **Transfer**.
+3. Select a saved target or enter the receiving device's EID, IMEI and any other details your carrier requires. Check the device identifiers before you confirm: the carrier may deactivate the original SIM.
+4. Complete the system identity check and any carrier verification. Follow the instructions in the transfer record to install the eSIM on the receiving device. Receiving download information alone does not confirm installation.
 
-Transfer history, carrier web verification, and task-log export are available in the app. Carrier and Google Play services compatibility can change.
+If the service connects but transfer is unavailable, check the Google Play services version and the message on the connection status screen. Compatibility depends on the GMS build, the devices and your carrier account.
 
-### USB reader
+## Read a SIM with a USB CCID reader (source build)
 
-On an Android device with USB host (OTG) support, plug in one single-slot CCID reader and insert a SIM. Open **USB reader** from the Transfer tab, tap **Read reader**, and approve the Android USB prompt when asked. See [简体中文](README.zh-CN.md) for the exact labels. Short APDUs and T=0 TPDU are supported. The app displays the ICCID suffix and operator information from the card. This path works offline without LSPosed, sends no authentication or write commands to the SIM, and cannot submit a transfer from the reader.
+Connect one single-slot CCID reader to an Android device with USB Host (OTG) support and insert the SIM. Open **Transfer → USB reader**, start a read and grant USB access when Android prompts you. The reader supports short APDUs and T=0 TPDU exchange. It sends no authentication or write commands to the SIM and cannot submit a transfer.
 
-Open **Reader logs** to view the current attempt or a past one and export the raw log. Logs stay in app-private storage unless you export them. Detailed exports can contain full ICCIDs, IMSIs, and card responses; do not share them publicly.
+## Records and privacy
 
-The application UI remains in Simplified Chinese. English repository documentation and build messages do not change the application's language.
+Open a transfer record for its task log, or **Reader logs** for current and past card reads. Logs stay in app-private storage until you export them. **Keep detailed exports private.** They can contain full ICCIDs, IMSIs, device identifiers, credentials and raw card responses.
+
+The miuix interface also supports saved devices, appearance settings and floating navigation.
 
 ## Source and licensing
 
